@@ -4,8 +4,12 @@ import { HTTP_STATUS } from "../utils/constants.js";
 class UserController {
   async getAll(req, res, next) {
     try {
-      const users = await userService.listUsers();
-      res.status(HTTP_STATUS.OK).json({ data: users });
+      const { page = 1, limit = 10, role, status } = req.query;
+      const result = await userService.listUsers({ page, limit, role, status });
+      res.status(HTTP_STATUS.OK).json({
+        data: result.items,
+        pagination: result.pagination,
+      });
     } catch (error) {
       next(error);
     }

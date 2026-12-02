@@ -13,8 +13,43 @@ import logger from "../config/logger.js";
 const ALLOWED_USER_DOC_TYPES = new Set(["DNI", "PASSPORT", "LICENSE", "PROOF_OF_ADDRESS"]);
 
 class UserService {
-  async listUsers() {
-    return userRepository.findAll();
+  async listUsers({ page = 1, limit = 10, role, status } = {}) {
+    const parsedPage = Number(page);
+    const parsedLimit = Number(limit);
+
+    if (!Number.isInteger(parsedPage) || parsedPage < 1) {
+      throw new ValidationError("El parámetro 'page' debe ser un entero mayor o igual a 1", {
+        field: "page",
+      });
+    }
+
+    if (!Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 50) {
+      throw new ValidationError("El parámetro 'limit' debe ser un entero entre 1 y 50", {
+        field: "limit",
+      });
+    }
+
+    if (role && !Object.values(USER_ROLES).includes(role)) {
+      throw new ValidationError(
+        `Rol inválido. Valores permitidos: ${Object.values(USER_ROLES).join(", ")}`,
+        { field: "role" },
+        ERROR_CODES.INVALID_ROLE
+      );
+    }
+
+    if (status && !Object.values(USER_STATUS).includes(status)) {
+      throw new ValidationError(
+        `Estado inválido. Valores permitidos: ${Object.values(USER_STATUS).join(", ")}`,
+        { field: "status" }
+      );
+    }
+
+    return userRepository.findAll({
+      page: parsedPage,
+      limit: parsedLimit,
+      role: role || null,
+      status: status || null,
+    });
   }
 
   async getUserById(id) {

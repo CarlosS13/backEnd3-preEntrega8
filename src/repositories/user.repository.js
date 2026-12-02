@@ -4,15 +4,46 @@ import { USER_STATUS } from "../utils/constants.js";
 const SAFE_USER_PROJECTION = "name email role status documents createdAt updatedAt";
 
 class UserRepository {
-  async findAll({ includeInactive = false } = {}) {
-    const filter = includeInactive
-      ? {}
-      : { status: { $ne: USER_STATUS.INACTIVE } };
+  async findAll({
+    includeInactive = false,
+    role = null,
+    status = null,
+    page = 1,
+    limit = 10,
+  } = {}) {
+    const filter = {};
 
-    return User.find(filter)
-      .select(SAFE_USER_PROJECTION)
-      .sort({ createdAt: -1 })
-      .lean();
+    if (status) {
+      filter.status = status;
+    } else if (!includeInactive) {
+      filter.status = { $ne: USER_STATUS.INACTIVE };
+    }
+
+    if (role) {
+      filter.role = role;
+    }
+
+    const skip = (page - 1) * limit;
+
+    const [items, total] = await Promise.all([
+      User.find(filter)
+        .select(SAFE_USER_PROJECTION)
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      User.countDocuments(filter),
+    ]);
+
+    return {
+      items,
+      pagination: {
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
+    };
   }
 
   async findById(id) {

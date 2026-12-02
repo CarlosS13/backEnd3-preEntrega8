@@ -2,7 +2,15 @@ import dotenv from "dotenv";
 
 dotenv.config();
 
-const env = process.env.NODE_ENV || "development";
+const VALID_ENVS = new Set(["development", "test", "production"]);
+const env = (process.env.NODE_ENV || "development").trim();
+
+if (!VALID_ENVS.has(env)) {
+  throw new Error(
+    `[Config Error] NODE_ENV inválido: "${env}". Valores permitidos: development, test, production.`
+  );
+}
+
 const resolvedMongoUri =
   env === "test" && process.env.MONGODB_URI_TEST?.trim()
     ? process.env.MONGODB_URI_TEST.trim()
@@ -14,8 +22,9 @@ if (!resolvedMongoUri) {
   );
 }
 
-const port = Number(process.env.PORT) || 3000;
-if (Number.isNaN(port) || port <= 0) {
+const rawPort = process.env.PORT ?? "3000";
+const port = Number(rawPort);
+if (!Number.isInteger(port) || port <= 0 || port > 65535) {
   throw new Error(`[Config Error] PORT inválido: "${process.env.PORT}"`);
 }
 
@@ -23,6 +32,9 @@ const config = Object.freeze({
   env,
   port,
   mongoUri: resolvedMongoUri,
+  logLevel: process.env.LOG_LEVEL?.trim() || (env === "production" ? "info" : "debug"),
+  jwtSecret: process.env.JWT_SECRET?.trim() || "",
+  externalWebhookUrl: process.env.EXTERNAL_WEBHOOK_URL?.trim() || "",
 });
 
 export default config;

@@ -1,15 +1,18 @@
-# ShipNow API — Pre-entrega Módulo 7 (Carga de archivos, documentos y comprobantes con Multer)
+# ShipNow API — Pre-entrega Módulo 8 (Performance, escalabilidad y Docker)
 
-API de **ShipNow** organizada bajo una arquitectura por capas (**Controller → Service → Repository**), con validación de variables de entorno al arranque, constantes inmutables de dominio, módulo de **mocking** y **carga controlada de datos de prueba (`seed`)**, **sistema centralizado de manejo de errores** mediante errores personalizados, diccionario de errores y middleware global, **logging centralizado con Winston** con rotación diaria de archivos, **documentación interactiva OpenAPI / Swagger UI**, **suite de pruebas funcionales automatizadas con Mocha, Chai y Supertest** y **carga y validación de archivos con Multer (`multipart/form-data`)** para documentos de usuario y comprobantes asociados a pedidos.
+API de **ShipNow** organizada bajo una arquitectura por capas (**Controller → Service → Repository**), con validación de variables de entorno al arranque, constantes inmutables de dominio, paginación y filtros en listados, **health check**, criterios de endpoints internos en producción, módulo de **mocking** y **carga controlada de datos de prueba (`seed`)**, **sistema centralizado de manejo de errores** mediante errores personalizados, diccionario de errores y middleware global, **logging centralizado con Winston** con rotación diaria de archivos, **documentación interactiva OpenAPI / Swagger UI**, **suite de pruebas funcionales automatizadas con Mocha, Chai y Supertest**, **carga y validación de archivos con Multer (`multipart/form-data`)** y **contenerización con Docker**.
 
 ## Estructura del proyecto
 
 ```text
 shipnow-api/
+├── .dockerignore
 ├── .env.example
 ├── .gitignore
+├── Dockerfile
 ├── package.json
 ├── README.md
+├── logs/                     # Ignorada en Git (rotación diaria de logs)
 ├── uploads/                  # Ignorada en Git (subcarpetas users/ y receipts/)
 ├── src/
 │   ├── app.js
@@ -70,8 +73,8 @@ shipnow-api/
 ### 2. Clonar el repositorio e instalar dependencias
 
 ```bash
-git clone https://github.com/CarlosS13/backEnd3-preEntrega7.git
-cd backEnd3-preEntrega7
+git clone https://github.com/CarlosS13/backEnd3-preEntrega8.git
+cd backEnd3-preEntrega8
 npm install
 ```
 
@@ -85,13 +88,16 @@ cp .env.example .env
 
 *(En Windows PowerShell podés usar `Copy-Item .env.example .env`.)*
 
-Variables definidas en `.env`:
-- `NODE_ENV`: entorno de ejecución (`development`, `production` o `test`). Define el nivel mínimo de registro en consola y en el log combinado (`debug` en `development`/`test`; `info` en `production`) y el comportamiento de resolución de base de datos en `src/config/index.js`.
-- `PORT`: puerto HTTP en el que escuchará el servidor (por defecto `3000`, o el que indiques, como `4000`).
+Variables definidas en `.env` / `.env.example`:
+- `NODE_ENV`: entorno de ejecución (`development`, `test` o `production`). Se valida al arrancar en `src/config/index.js`; define el nivel mínimo de logs por defecto (`debug` en `development`/`test`, `info` en `production`), el comportamiento de endpoints internos y la resolución de base de datos.
+- `PORT`: puerto HTTP en el que escuchará el servidor (por defecto `3000`; en desarrollo local podés usar otro como `4000` si el `3000` está ocupado).
+- `LOG_LEVEL`: nivel mínimo de registro configurable (`debug`, `http`, `info`, `warning`, `error`, `fatal`). Si no se especifica, toma `info` en `production` y `debug` en `development`/`test`.
 - `MONGODB_URI`: cadena de conexión a MongoDB. Es obligatoria; si falta o está vacía (y no hay `MONGODB_URI_TEST` en modo `test`), `src/config/index.js` lanza un error descriptivo al iniciar y detiene el arranque.
 - `MONGODB_URI_TEST`: opcional; cadena de conexión alternativa utilizada cuando `NODE_ENV=test`. Si no se define, se reutiliza `MONGODB_URI` con limpieza automática de los registros generados por las pruebas.
+- `JWT_SECRET`: variable preparada para secreto JWT en despliegues/entornos que lo requieran (sin valores sensibles escritos en el código).
+- `EXTERNAL_WEBHOOK_URL`: URL opcional de servicio externo / webhook configurada por entorno.
 
-> Nota: los archivos `.env`, `node_modules/`, la carpeta `logs/` y la carpeta `uploads/` están excluidos mediante `.gitignore` y nunca deben subirse al repositorio.
+> **Archivos que no deben subirse al repositorio:** `.env`, cualquier `.env.*` (excepto `.env.example`), `node_modules/`, `logs/` y `uploads/` están excluidos mediante `.gitignore` y nunca deben commitearse.
 
 ### 4. Levantar el servidor
 
@@ -107,13 +113,87 @@ Para ejecución estándar:
 npm start
 ```
 
-Una vez iniciado, el servidor quedará disponible en `http://localhost:<PORT>` (por ejemplo, `http://localhost:4000`).
+Una vez iniciado, el servidor quedará disponible en `http://localhost:<PORT>` (por ejemplo, `http://localhost:4000` en local o `http://localhost:3000` por defecto).
+
+## Performance, escalabilidad y preparación para producción
+
+### Paginación, límites y filtros en listados
+- Los repositorios y servicios aplican paginación (`page`, `limit` con tope máximo) y filtros (como `role` o `status`) en consultas de listados (`UserRepository.findAll`, `OrderRepository.findAll`, `DeliveryRepository.findAll`) para evitar devolver colecciones completas sin control.
+- Las consultas usan `.lean()`, ordenamiento explícito y proyección segura de campos (`SAFE_USER_PROJECTION`) sin exponer datos sensibles ni bloquear el Event Loop con operaciones síncronas.
+
+### Health check (`GET /health`)
+- Expone el estado básico de la API sin información sensible ni credenciales:
+  - `status` (`"ok"`)
+  - `service` (`"shipnow-api"`)
+  - `environment` (`NODE_ENV`)
+  - `uptime` (tiempo activo del proceso en segundos)
+  - `timestamp` (fecha y hora ISO actual)
+- No emite logs en cada consulta para evitar ruido innecesario ante chequeos periódicos.
+
+### Criterio aplicado sobre endpoints internos en producción
+- **En `development` y `test`:** `/api/docs` (Swagger UI), `/api/mocks` (simulación y seed de datos de prueba) y `/api/logs/test` (prueba de niveles de log) permanecen habilitados para facilitar el desarrollo, la documentación interactiva y las pruebas funcionales.
+- **En `production`:** `/api/mocks` y `/api/logs/test` quedan bloqueados mediante middleware (`blockInProduction`), devolviendo una respuesta de error controlada (`403`) con el formato uniforme de la API, y `/api/docs` no se expone en producción para no publicar endpoints internos ni esquemas de prueba en un entorno productivo. `GET /health` se mantiene disponible.
+
+### Aclaraciones sobre `logs/` y `uploads/`
+- **`logs/`:** contiene archivos rotados diariamente por Winston (`error-YYYY-MM-DD.log` y `combined-YYYY-MM-DD.log`). Está excluida en `.gitignore` y `.dockerignore`; en contenedores efímeros conviene recolectar stdout/stderr o montar un volumen si se requiere persistencia de logs.
+- **`uploads/`:** almacena en disco archivos subidos en `uploads/users` y `uploads/receipts` (máximo `5 MB`, tipos `JPG`, `JPEG`, `PNG`, `WEBP` y `PDF`), guardando **solo metadatos** en MongoDB. Está excluida en `.gitignore` y `.dockerignore`; al no usarse como almacenamiento permanente distribuido, en un entorno de producción o contenedor conviene montar un volumen persistente o migrar a almacenamiento de objetos (como S3).
+
+## Docker: construcción y ejecución del contenedor
+
+### Archivos Docker incluidos
+- **`Dockerfile`:** parte de `node:22-alpine`, fija `WORKDIR /app`, copia `package*.json`, instala solo dependencias de producción (`npm ci --omit=dev`), copia `src`, configura `NODE_ENV=production` y `PORT=3000`, expone el puerto `3000` y ejecuta `CMD ["npm", "start"]`.
+- **`.dockerignore`:** excluye `node_modules`, `.env`, `.env.*` (conservando `!.env.example`), `.git`, `.gitignore`, `logs`, `uploads`, `coverage`, `tests` y `*.md` para mantener la imagen liviana y libre de archivos sensibles o innecesarios.
+
+### 1. Construir la imagen
+
+Desde la raíz del proyecto:
+
+```bash
+docker build -t shipnow-api:pre8 .
+```
+
+### 2. Ejecutar el contenedor
+
+La aplicación dentro del contenedor escucha por defecto en el puerto **`3000`** (salvo que indiques otro `PORT`). Podés pasar las variables de entorno con `--env-file .env` o mediante flags `-e`, mapeando el puerto deseado del host (por ejemplo `4000` o `3000`):
+
+```bash
+docker run --rm -p 4000:3000 --env-file .env -e NODE_ENV=production -e PORT=3000 --name shipnow-api shipnow-api:pre8
+```
+
+Si preferís pasar las variables de entorno de forma explícita:
+
+```bash
+docker run --rm -p 3000:3000 \
+  -e NODE_ENV=production \
+  -e PORT=3000 \
+  -e LOG_LEVEL=info \
+  -e MONGODB_URI="mongodb+srv://<usuario>:<password>@<cluster>.mongodb.net/shipnow_prod" \
+  --name shipnow-api \
+  shipnow-api:pre8
+```
+
+> Nota: si omitís `MONGODB_URI`, la aplicación falla al arrancar con un mensaje de error claro (`[Config Error]`) en lugar de quedar iniciada a medias.
+
+### 3. Probar la API dentro del contenedor
+
+Una vez iniciado el contenedor (en este ejemplo mapeado al puerto `4000` del host):
+
+```powershell
+# Health check
+curl.exe -i -s http://localhost:4000/health
+
+# Endpoint principal con paginación y filtro
+curl.exe -i -s "http://localhost:4000/api/users?page=1&limit=5"
+
+# Verificación de restricción de endpoint interno en NODE_ENV=production
+curl.exe -i -s http://localhost:4000/api/mocks/users?qty=2
+```
 
 ## Carga de archivos, documentos y comprobantes con Multer
 
 La configuración de **Multer** está centralizada en `src/config/multer.js` (separada de los routers), organizada por subcarpetas y conectada al manejo centralizado de errores (`runUpload` + `errorHandler.js`) y al logger de Winston.
 
-- **Almacenamiento en disco y subcarpetas:** los archivos se guardan en `uploads/users` (documentos de usuario) y `uploads/receipts` (comprobantes de pedidos), creándose automáticamente las carpetas si no existen y generando nombres únicos seguros (`nombre-saneado-timestamp-random.ext`). La carpeta `uploads/` está incluida en `.gitignore`.
+- **Almacenamiento en disco y subcarpetas:** los archivos se guardan en `uploads/users` (documentos de usuario) y `uploads/receipts` (comprobantes de pedidos), creándose automáticamente las carpetas si no existen y generando nombres únicos seguros (`nombre-saneado-timestamp-random.ext`). La carpeta `uploads/` está incluida en `.gitignore` y `.dockerignore`.
 - **Validaciones de archivo y datos:**
   - **Campo esperado:** `file` (`multipart/form-data`).
   - **Tipos permitidos:** `JPG`, `JPEG`, `PNG`, `WEBP` y `PDF` (validación por extensión y MIME type).
@@ -123,9 +203,9 @@ La configuración de **Multer** está centralizada en `src/config/multer.js` (se
 
 ## Documentación interactiva con Swagger (`/api/docs`)
 
-La configuración de OpenAPI 3.0 está separada de las rutas en `src/config/swagger.js` (con `swagger-jsdoc`) y se expone mediante `swagger-ui-express` en:
+La configuración de OpenAPI 3.0 está separada de las rutas en `src/config/swagger.js` (con `swagger-jsdoc`) y se expone mediante `swagger-ui-express` en entornos no productivos (`development` y `test`):
 
-- **Swagger UI:** `http://localhost:<PORT>/api/docs` (por ejemplo, `http://localhost:4000/api/docs`).
+- **Swagger UI:** `http://localhost:<PORT>/api/docs` (por ejemplo, `http://localhost:4000/api/docs` o `http://localhost:3000/api/docs`).
 
 ### Módulos, tags y schemas documentados
 - **Tags:** `Users`, `Orders`, `Deliveries`, `Mocks` y `Logger`.
@@ -144,7 +224,7 @@ La suite de pruebas funcionales automatizadas está ubicada en `tests/` e import
   ```
   El script `"test"` en `package.json` ejecuta `mocha "tests/**/*.test.js" --exit`. La suite está diseñada para ser repetible y puede correrse varias veces seguidas sin borrar datos a mano.
 - **Módulos y escenarios cubiertos:**
-  - **Users (`tests/users.test.js`):** listado de usuarios (`GET /api/users`), creación de usuario válido (`POST /api/users`), consulta por ID (`GET /api/users/:id`), actualización de rol (`PATCH /api/users/:id/role`) y casos de error (`400` por datos incompletos, `400` con código `INVALID_ROLE` ante rol inválido y `404` con código `USER_NOT_FOUND` ante ID inexistente).
+  - **Users (`tests/users.test.js`):** listado paginado/filtrado de usuarios (`GET /api/users`), creación de usuario válido (`POST /api/users`), consulta por ID (`GET /api/users/:id`), actualización de rol (`PATCH /api/users/:id/role`) y casos de error (`400` por datos incompletos, `400` con código `INVALID_ROLE` ante rol inválido y `404` con código `USER_NOT_FOUND` ante ID inexistente).
   - **Mocks (`tests/mocks.test.js`):** generación en memoria de usuarios (`GET /api/mocks/users?qty=2`), pedidos (`GET /api/mocks/orders?qty=2`), entregas (`GET /api/mocks/deliveries?qty=2`) validando cantidad y estructura, y caso de error `400` con código `INVALID_MOCK_QTY` ante cantidad inválida (`qty=-3`).
   - **Logger, Swagger y rutas inexistentes (`tests/logger.swagger.test.js`):** prueba del endpoint de logger (`GET /api/logs/test` con `success: true` y niveles esperados), acceso a la interfaz de Swagger UI (`GET /api/docs/`) y manejo de ruta inexistente (`GET /api/ruta-inexistente` devolviendo `404` con código `NOT_FOUND`).
   - **Carga de archivos (`tests/uploads.test.js`):** subida exitosa de documento de usuario (`POST /api/users/:id/documents`) guardando metadatos, error `400` cuando falta el archivo, error `400` con tipo de documento inválido, subida de comprobante a pedido existente (`POST /api/orders/:id/receipt`) y error `404` (`ORDER_NOT_FOUND`) cuando el pedido no existe, limpiando los archivos temporales creados durante las pruebas.
@@ -155,8 +235,8 @@ La suite de pruebas funcionales automatizadas está ubicada en `tests/` e import
 
 Separar **Service** y **Repository** permite aplicar el principio de responsabilidad única y aislar las reglas del negocio de los detalles de persistencia:
 
-- **Repository (acceso a datos / Mongoose):** es la única capa que conoce Mongoose y ejecuta consultas contra MongoDB. Encapsula filtros por defecto (como excluir registros eliminados o inactivos), proyecciones de campos (`select` / `projection`), operaciones `insertMany` para la carga controlada, persistencia de metadatos de archivos (`addDocument`, `attachReceipt`) y consultas CRUD sin tomar decisiones de negocio ni manejar `req` o `res`. De este modo, si cambia la forma de consultar o persistir datos en MongoDB, el impacto queda contenido en el Repository y no se filtra hacia el resto de la aplicación.
-- **Service (lógica de negocio y mocking):** concentra las reglas del dominio de ShipNow, la validación de archivos/tipos de documento y la construcción coherente de datos simulados: validar campos obligatorios, evitar duplicados de `sku` o `email`, usar las constantes de `src/utils/constants.js` para roles (`USER`, `COURIER`, `ADMIN`), estados y prioridades de pedidos y estados de entregas, y respetar las relaciones entre entidades (pedido asociado a un usuario/cliente y entrega asociada a un pedido y, cuando corresponde, a un repartidor con rol `COURIER`). Al no depender directamente de Mongoose ni del protocolo HTTP, la lógica resulta más clara, mantenible y fácil de probar.
+- **Repository (acceso a datos / Mongoose):** es la única capa que conoce Mongoose y ejecuta consultas contra MongoDB. Encapsula filtros por defecto (como excluir registros eliminados o inactivos), paginación (`skip`, `limit`, `countDocuments`), proyecciones de campos (`select` / `projection`), operaciones `insertMany` para la carga controlada, persistencia de metadatos de archivos (`addDocument`, `attachReceipt`) y consultas CRUD sin tomar decisiones de negocio ni manejar `req` o `res`. De este modo, si cambia la forma de consultar o persistir datos en MongoDB, el impacto queda contenido en el Repository y no se filtra hacia el resto de la aplicación.
+- **Service (lógica de negocio y mocking):** concentra las reglas del dominio de ShipNow, la validación de parámetros de consulta/paginación, la validación de archivos/tipos de documento y la construcción coherente de datos simulados: validar campos obligatorios, evitar duplicados de `sku` o `email`, usar las constantes de `src/utils/constants.js` para roles (`USER`, `COURIER`, `ADMIN`), estados y prioridades de pedidos y estados de entregas, y respetar las relaciones entre entidades (pedido asociado a un usuario/cliente y entrega asociada a un pedido y, cuando corresponde, a un repartidor con rol `COURIER`). Al no depender directamente de Mongoose ni del protocolo HTTP, la lógica resulta más clara, mantenible y fácil de probar.
 
 ## Logging y monitoreo básico con Winston
 
@@ -167,7 +247,7 @@ De menor a mayor severidad:
 - `debug`: detalle técnico o diagnóstico en desarrollo.
 - `http`: trazas de peticiones HTTP entrantes.
 - `info`: eventos operativos normales (arranque del servidor, conexión a MongoDB, `seed` completado, altas/actualizaciones/bajas, carga exitosa de documentos y comprobantes).
-- `warning`: errores controlados o de negocio/validación (cantidades o roles inválidos, tipos de documento o archivo inválidos, archivos faltantes, recursos no encontrados, conflictos, rutas inexistentes).
+- `warning`: errores controlados o de negocio/validación (cantidades o roles inválidos, tipos de documento o archivo inválidos, archivos faltantes, recursos no encontrados, conflictos, rutas inexistentes, intentos de acceso a endpoints internos en producción).
 - `error`: fallas inesperadas del servidor o errores no operativos (por ejemplo al persistir metadatos de archivo).
 - `fatal`: fallas críticas (fallo al conectar a MongoDB, fallo en el arranque de la aplicación o `SEED_FAILED`).
 
@@ -213,35 +293,45 @@ Todas las respuestas de error siguen el mismo formato:
 
 ## Endpoints disponibles
 
-- `GET /health` — Verificación básica del estado del servicio.
-- `GET /api/docs` — Interfaz interactiva de documentación OpenAPI / Swagger UI.
-- `GET /api/logs/test` — Endpoint interno de prueba que emite logs en los 6 niveles (`debug`, `http`, `info`, `warning`, `error`, `fatal`).
+- `GET /health` — Estado del servicio (`status`, `service`, `environment`, `uptime`, `timestamp`) sin datos sensibles.
+- `GET /api/docs` — Interfaz interactiva de documentación OpenAPI / Swagger UI (habilitada en entornos no productivos).
+- `GET /api/logs/test` — Endpoint interno de prueba que emite logs en los 6 niveles (`debug`, `http`, `info`, `warning`, `error`, `fatal`) (restringido en `production`).
 - `GET /api/products` — Listar productos activos.
 - `GET /api/products/:id` — Obtener un producto por ID.
 - `POST /api/products` — Crear un nuevo producto.
 - `PATCH /api/products/:id` — Actualizar datos, stock o estado de un producto.
 - `DELETE /api/products/:id` — Marcar un producto como eliminado (soft delete).
-- `GET /api/users` — Listar usuarios.
+- `GET /api/users` — Listar usuarios con paginación (`page`, `limit`) y filtros (`role`, `status`).
 - `GET /api/users/:id` — Obtener un usuario por ID.
 - `POST /api/users` — Registrar un nuevo usuario.
 - `PATCH /api/users/:id/role` — Actualizar el rol de un usuario (`ADMIN` / `USER` / `COURIER`).
 - `POST /api/users/:id/documents` — Subir un documento (`multipart/form-data`, campo `file` y `documentType`) y asociar sus metadatos al usuario.
 - `POST /api/orders/:id/receipt` — Subir un comprobante (`multipart/form-data`, campo `file` y `documentType` opcional) y asociar sus metadatos al pedido.
-- `GET /api/mocks/users?qty=2` — Genera usuarios simulados (incluyendo repartidores) **sin guardar** en MongoDB.
-- `GET /api/mocks/orders?qty=3` — Genera pedidos simulados con estados, prioridades y referencia a cliente **sin guardar** en MongoDB.
-- `GET /api/mocks/deliveries?qty=3` — Genera entregas simuladas vinculadas a pedidos y repartidores (cuando aplica) **sin guardar** en MongoDB.
-- `POST /api/mocks/seed` — Inserta registros de prueba en MongoDB de forma controlada.
+- `GET /api/mocks/users?qty=2` — Genera usuarios simulados (incluyendo repartidores) **sin guardar** en MongoDB (restringido en `production`).
+- `GET /api/mocks/orders?qty=3` — Genera pedidos simulados con estados, prioridades y referencia a cliente **sin guardar** en MongoDB (restringido en `production`).
+- `GET /api/mocks/deliveries?qty=3` — Genera entregas simuladas vinculadas a pedidos y repartidores (cuando aplica) **sin guardar** en MongoDB (restringido en `production`).
+- `POST /api/mocks/seed` — Inserta registros de prueba en MongoDB de forma controlada (restringido en `production`).
 
-## Cómo probar Swagger, el logger, Mocking, Seed, Uploads y los Tests
+## Cómo probar Health Check, Swagger, Logger, Mocking, Seed, Uploads, Docker y los Tests
 
-Con el servidor corriendo en `http://localhost:4000`, podés probar la documentación y los endpoints desde el navegador o desde PowerShell:
+Con el servidor corriendo en `http://localhost:4000` (o en el `PORT` configurado), podés probar la documentación y los endpoints desde el navegador o desde PowerShell:
 
 ### 1. Ejecutar la suite de tests funcionales
 ```powershell
 $env:NODE_ENV="test"; npm test
 ```
 
-### 2. Probar carga de documentos y comprobantes (`multipart/form-data`)
+### 2. Consultar el health check (`GET /health`)
+```powershell
+curl.exe -i -s http://localhost:4000/health
+```
+
+### 3. Probar listado paginado y filtrado de usuarios (`GET /api/users`)
+```powershell
+curl.exe -i -s "http://localhost:4000/api/users?page=1&limit=5&role=USER"
+```
+
+### 4. Probar carga de documentos y comprobantes (`multipart/form-data`)
 ```powershell
 # Subir documento de usuario (requiere un ID de usuario existente)
 curl.exe -i -s -X POST "http://localhost:4000/api/users/<USER_ID>/documents" `
@@ -254,10 +344,10 @@ curl.exe -i -s -X POST "http://localhost:4000/api/orders/<ORDER_ID>/receipt" `
   -F "file=@./ruta/comprobante.png"
 ```
 
-### 3. Explorar y probar endpoints desde Swagger UI
-Abrí `http://localhost:4000/api/docs` en el navegador, seleccioná el endpoint deseado (en `Users`, `Orders`, `Deliveries`, `Mocks` o `Logger`), hacé clic en **Try it out** y ejecutá la petición revisando parámetros, respuestas y códigos de error.
+### 5. Explorar y probar endpoints desde Swagger UI
+En `development` o `test`, abrí `http://localhost:4000/api/docs` en el navegador, seleccioná el endpoint deseado (en `Users`, `Orders`, `Deliveries`, `Mocks` o `Logger`), hacé clic en **Try it out** y ejecutá la petición revisando parámetros, respuestas y códigos de error.
 
-### 4. Probar el endpoint de prueba del logger (`GET /api/logs/test`)
+### 6. Probar el endpoint de prueba del logger (`GET /api/logs/test`)
 
 ```powershell
 curl.exe -i -s http://localhost:4000/api/logs/test
@@ -277,7 +367,7 @@ npm start
 
 *(Luego volvé a `$env:NODE_ENV="development"` si seguís trabajando en desarrollo.)*
 
-### 5. Generar datos simulados sin guardar en la base
+### 7. Generar datos simulados sin guardar en la base
 
 ```powershell
 # Usuarios simulados (no se guardan en MongoDB)
@@ -290,7 +380,7 @@ Invoke-RestMethod -Method Get -Uri "http://localhost:4000/api/mocks/orders?qty=3
 Invoke-RestMethod -Method Get -Uri "http://localhost:4000/api/mocks/deliveries?qty=3"
 ```
 
-### 6. Insertar registros de prueba en MongoDB (`POST /api/mocks/seed`)
+### 8. Insertar registros de prueba en MongoDB (`POST /api/mocks/seed`)
 
 ```powershell
 # Insertar 10 usuarios de prueba en MongoDB
@@ -302,7 +392,7 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:4000/api/mocks/seed?entity
 
 Entidades soportadas en `entity` para `POST /api/mocks/seed`: `users` (por defecto), `couriers`, `products`, `orders`, `deliveries` y `all`.
 
-### 7. Probar casos inválidos y manejo de errores
+### 9. Probar casos inválidos y manejo de errores
 
 Podés verificar que las validaciones y el middleware centralizado respondan con la estructura uniforme y registren el evento correspondiente en el logger:
 

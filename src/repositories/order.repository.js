@@ -1,10 +1,16 @@
 import { Order } from "../models/Order.js";
 
 class OrderRepository {
-  async findAll() {
-    return Order.find()
+  async findAll({ page = 1, limit = 20, status = null } = {}) {
+    const safePage = Math.max(1, Number(page) || 1);
+    const safeLimit = Math.min(50, Math.max(1, Number(limit) || 20));
+    const filter = status ? { status } : {};
+
+    return Order.find(filter)
       .populate("customer", "name email role")
       .sort({ createdAt: -1 })
+      .skip((safePage - 1) * safeLimit)
+      .limit(safeLimit)
       .lean();
   }
 
